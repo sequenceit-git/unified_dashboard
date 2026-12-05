@@ -13,7 +13,7 @@ function encryptPlain(value) {
 function encryptAddress(address) {
   if (!address || typeof address !== 'object') return address
   const result = { ...address }
-  for (const field of ['street', 'city', 'state', 'zip', 'country']) {
+  for (const field of ['name', 'street', 'street2', 'city', 'state', 'zip', 'country']) {
     if (result[field] !== undefined && result[field] !== null) {
       result[field] = encryptPlain(result[field])
     }

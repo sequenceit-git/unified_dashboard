@@ -3,7 +3,10 @@ const { encrypt, decrypt } = require('../utils/recipientPii')
 
 const shippingAddressSchema = new mongoose.Schema(
   {
+    // The recipient the marketplace ships to (can differ from the buyer's account name).
+    name: { type: String, set: encrypt, get: decrypt },
     street: { type: String, set: encrypt, get: decrypt },
+    street2: { type: String, set: encrypt, get: decrypt },
     city: { type: String, set: encrypt, get: decrypt },
     state: { type: String, set: encrypt, get: decrypt },
     zip: { type: String, set: encrypt, get: decrypt },

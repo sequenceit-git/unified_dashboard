@@ -118,6 +118,39 @@ async function attachEbayTracking(shop, token, service, rawOrders) {
   await Promise.all([worker(), worker(), worker()])
 }
 
+/**
+ * Who the parcel goes to. eBay's ship-to (fulfillmentStartInstructions) is where the buyer asked
+ * for this order to be sent; the buyer's registration address is only their account address and
+ * can be somewhere else entirely. It fills in only when an order has no ship-to.
+ */
+function ebayRecipient(o) {
+  const reg = o.buyer?.buyerRegistrationAddress
+  const tax = o.buyer?.taxAddress
+  const shipTo = o.fulfillmentStartInstructions?.[0]?.shippingStep?.shipTo || o.fulfillmentStartPlans?.[0]?.shippingStep?.shipTo
+  const username = o.buyer?.username || ''
+  const to = shipTo?.contactAddress?.addressLine1 || shipTo?.contactAddress?.city ? shipTo.contactAddress : null
+  const from = to || reg?.contactAddress || {}
+  const address = {
+    name: (to ? shipTo?.fullName : reg?.fullName) || '',
+    street: from.addressLine1 || '',
+    street2: from.addressLine2 || '',
+    city: from.city || tax?.city || '',
+    state: from.stateOrProvince || tax?.stateOrProvince || '',
+    zip: from.postalCode || tax?.postalCode || '',
+    country: from.countryCode || tax?.countryCode || '',
+  }
+  return {
+    buyer: {
+      fullName: reg?.fullName || shipTo?.fullName || username || 'eBay Customer',
+      // eBay hides most buyer emails; keep it empty rather than inventing an address.
+      email: reg?.email || shipTo?.email || '',
+      phone: shipTo?.primaryPhone?.phoneNumber || reg?.primaryPhone?.phoneNumber || tax?.primaryPhone?.phoneNumber || '',
+    },
+    address,
+    fromShipTo: Boolean(to),
+  }
+}
+
 async function fetchOrders(manager, shop, token, service) {
   let rawOrders = []
   let complete = true
@@ -173,21 +206,9 @@ async function fetchOrders(manager, shop, token, service) {
     const now = new Date()
 
     rawOrders = (res.orders || []).map((o) => {
-      const reg = o.buyer?.buyerRegistrationAddress
-      const tax = o.buyer?.taxAddress
-      const shipTo = o.fulfillmentStartPlans?.[0]?.shippingStep?.shipTo || o.fulfillmentStartInstructions?.[0]?.shippingStep?.shipTo
+      const { buyer: buyerFields, address } = ebayRecipient(o)
+      const { fullName, email, phone } = buyerFields
       const username = o.buyer?.username || ''
-      const fullName = reg?.fullName || shipTo?.fullName || username || 'eBay Customer'
-      // eBay hides most buyer emails; keep it empty rather than inventing an address.
-      const email = reg?.email || shipTo?.email || ''
-      const phone = reg?.primaryPhone?.phoneNumber || shipTo?.primaryPhone?.phoneNumber || tax?.primaryPhone?.phoneNumber || ''
-      const address = {
-        street: reg?.contactAddress?.addressLine1 || shipTo?.contactAddress?.addressLine1 || '',
-        city: reg?.contactAddress?.city || shipTo?.contactAddress?.city || tax?.city || '',
-        state: reg?.contactAddress?.stateOrProvince || shipTo?.contactAddress?.stateOrProvince || tax?.stateOrProvince || '',
-        zip: reg?.contactAddress?.postalCode || shipTo?.contactAddress?.postalCode || tax?.postalCode || '',
-        country: reg?.contactAddress?.countryCode || shipTo?.contactAddress?.countryCode || tax?.countryCode || '',
-      }
 
       // Accurate eBay order status detection:
       const extId = String(o.orderId || '')
@@ -509,6 +530,7 @@ function publishedSku(product, publishRes) {
 const { researchListing } = require('./researchListing')
 
 module.exports = {
+  ebayRecipient,
   ebayShipBy,
   ordersMissingShipBy,
   publishedSku,

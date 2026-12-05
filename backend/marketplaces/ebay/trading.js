@@ -268,33 +268,47 @@ const CORE_NOTIFICATION_EVENTS = [
 
 /**
  * Points eBay's Platform Notifications for this seller at `url` and turns on `events`.
- * The delivery URL is app-wide; the event list is per seller. Falls back to the core event
- * set if eBay rejects an extended event name on the seller's account.
+ * The delivery URL is app-wide; the event list is per seller. When eBay refuses the whole list
+ * (one name it doesn't take fails the call), the core events go on first and every other event
+ * is tried on its own, so one refused name doesn't drop the rest.
+ * Returns `{ enabled, rejected: [{ event, error }] }`.
  */
 async function setNotificationPreferences(token, { url, events = [] }) {
-  const send = async (list) => {
+  const send = async (list, { withUrl = true } = {}) => {
     const enable = list
       .map((event) => `<NotificationEnable><EventType>${escapeXml(event)}</EventType><EventEnable>Enable</EventEnable></NotificationEnable>`)
       .join('')
     await call(token, 'SetNotificationPreferences', [
-      '<ApplicationDeliveryPreferences>',
-      '<ApplicationEnable>Enable</ApplicationEnable>',
-      `<ApplicationURL>${escapeXml(url)}</ApplicationURL>`,
-      '<DeviceType>Platform</DeviceType>',
-      '</ApplicationDeliveryPreferences>',
+      ...(withUrl ? [
+        '<ApplicationDeliveryPreferences>',
+        '<ApplicationEnable>Enable</ApplicationEnable>',
+        `<ApplicationURL>${escapeXml(url)}</ApplicationURL>`,
+        '<DeviceType>Platform</DeviceType>',
+        '</ApplicationDeliveryPreferences>',
+      ] : []),
       `<UserDeliveryPreferenceArray>${enable}</UserDeliveryPreferenceArray>`,
     ].join(''))
   }
   try {
     await send(events)
-    return events
+    return { enabled: events, rejected: [] }
   } catch (err) {
     const core = events.filter((event) => CORE_NOTIFICATION_EVENTS.includes(event))
-    if (core.length && core.length < events.length) {
-      await send(core)
-      return core
+    if (!core.length || core.length === events.length) throw err
+    await send(core)
+    const enabled = [...core]
+    const rejected = []
+    for (const event of events.filter((name) => !core.includes(name))) {
+      try {
+        await send([event], { withUrl: false })
+        enabled.push(event)
+      } catch (eventErr) {
+        rejected.push({ event, error: String(eventErr.message || eventErr).slice(0, 200) })
+      }
     }
-    throw err
+    // Once more with everything eBay took, whether its calls add to the list or replace it.
+    if (rejected.length < events.length - core.length) await send(enabled)
+    return { enabled, rejected }
   }
 }
 

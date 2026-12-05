@@ -7,6 +7,7 @@ const TONE = {
   low_stock: 'text-amber-700 dark:text-amber-400',
   new_order: 'text-indigo-700 dark:text-indigo-400',
   new_message: 'text-indigo-700 dark:text-indigo-400',
+  marketplace_notice: 'text-amber-700 dark:text-amber-400',
   listing_failed: 'text-red-700 dark:text-red-400',
   sync_failed: 'text-red-700 dark:text-red-400',
   token_expiring: 'text-red-700 dark:text-red-400',

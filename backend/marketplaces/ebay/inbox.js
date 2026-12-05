@@ -1,5 +1,6 @@
 /** inbox: methods mixed into the service (they use `this.call` and other service methods). */
 const { htmlToText } = require('./format')
+const { mediaUrls, messagePreview } = require('./inboxLatest')
 
 module.exports = {
   /**
@@ -40,6 +41,7 @@ module.exports = {
       const fromSeller = !fromEbay && Boolean(accountUsername) && latest.senderUsername === accountUsername
       const buyer = fromSeller ? latest.recipientUsername : latest.senderUsername
       const fallbackMsgId = `${row.conversationId}-${new Date(sentAt).getTime()}`
+      const attachments = fromEbay ? [] : mediaUrls(latest)
       return {
         externalThreadId: String(row.conversationId),
         conversationType,
@@ -47,11 +49,14 @@ module.exports = {
         customerName: fromEbay ? 'eBay' : buyer || row.conversationTitle || '',
         status: String(row.conversationStatus || '').toUpperCase() === 'CLOSED' ? 'closed' : 'open',
         lastMessageAt: new Date(sentAt),
-        lastMessagePreview: String(fromEbay ? (row.conversationTitle || text) : text).slice(0, 100),
+        lastMessagePreview: fromEbay ? String(row.conversationTitle || text).trim().slice(0, 100) : messagePreview({ text, attachments }),
+        // What eBay's list calls the latest message: it changes when eBay sees something new.
+        listMarker: String(latest.messageId || sentAt),
         unreadCount: Number(row.unreadCount || 0),
-        messages: text ? [{
+        messages: text || attachments.length ? [{
           externalMessageId: String(latest.messageId || fallbackMsgId),
           text: String(text),
+          attachments,
           direction: fromSeller ? 'outbound' : 'inbound',
           senderType: fromSeller ? 'agent' : 'customer',
           sentAt: new Date(sentAt),
@@ -74,6 +79,7 @@ module.exports = {
         return {
           externalMessageId: String(message.messageId),
           text: fromEbay && message.subject && !body.startsWith(message.subject) ? `${message.subject}\n\n${body}` : body,
+          attachments: mediaUrls(message),
           direction: fromSeller ? 'outbound' : 'inbound',
           senderType: fromSeller ? 'agent' : 'customer',
           sentAt: new Date(message.createdDate || Date.now()),

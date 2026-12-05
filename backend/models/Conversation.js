@@ -15,6 +15,8 @@ const conversationSchema = new mongoose.Schema(
     replyable: { type: Boolean, default: true },
     lastMessageAt: { type: Date },
     lastMessagePreview: { type: String },
+    // The marketplace list's own marker for its latest message (eBay: its id), to spot changes there.
+    listMarker: { type: String },
     unreadCount: { type: Number, default: 0 },
   },
   { timestamps: true },

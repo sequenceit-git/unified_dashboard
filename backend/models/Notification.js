@@ -4,6 +4,7 @@ const TYPES = [
   'low_stock',
   'new_order',
   'new_message',
+  'marketplace_notice',
   'listing_failed',
   'sync_failed',
   'token_expiring',

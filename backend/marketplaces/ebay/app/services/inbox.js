@@ -13,6 +13,7 @@ const Listing = require('../../../../models/Listing')
 const marketplaceManager = require('../manager')
 const { getAiConfig } = require('../../../../services/system/aiSettings')
 const ADAPTER = require('../..')
+const { messagePreview, newest } = require('../../inboxLatest')
 
 const HANDOFF = 'HANDOFF'
 const MAX_MESSAGE_AGE_MS = 24 * 60 * 60 * 1000
@@ -79,10 +80,23 @@ async function storeHistory(shop, convo, history) {
           deliveryStatus: 'delivered',
           aiHandled: true,
         },
+        ...(message.attachments?.length ? { $set: { attachments: message.attachments } } : {}),
       },
       { upsert: true },
     )
   }
+  await showLatest(convo, history)
+}
+
+/** Moves the list's time and line to the thread's newest message when eBay's list lagged behind. */
+async function showLatest(convo, history) {
+  if (convo.replyable === false || !history.length) return
+  const current = { at: convo.lastMessageAt, preview: convo.lastMessagePreview }
+  const latest = newest(current, ...history.map((message) => ({ at: message.sentAt, preview: messagePreview(message) })))
+  if (!latest || (convo.lastMessageAt && latest.at.getTime() <= new Date(convo.lastMessageAt).getTime())) return
+  await Conversation.updateOne({ _id: convo._id }, { lastMessageAt: latest.at, lastMessagePreview: latest.preview })
+  convo.lastMessageAt = latest.at
+  convo.lastMessagePreview = latest.preview
 }
 
 /** Pulls recent marketplace messages into the thread; failures leave the stored thread as is. */
@@ -156,8 +170,9 @@ async function replyToMessage(shop, conversationId, messageId) {
 
 /** Syncs one shop's inbox, then answers its new buyer messages when the shop switch is on. */
 async function syncAndReply(shop) {
-  const { newInbound = [], ...result } = await marketplaceManager.syncInboxForShop(shop)
+  const { newInbound = [], newNotices = [], ...result } = await marketplaceManager.syncInboxForShop(shop)
   result.newMessages = newInbound.length
+  result.newNotices = newNotices.map((notice) => notice.title)
   if (result.error || !newInbound.length) return result
 
   const current = await Shop.findById(shop._id)

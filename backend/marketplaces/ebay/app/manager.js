@@ -13,6 +13,28 @@ const IgnoredListing = require('../../../models/IgnoredListing')
 const Conversation = require('../../../models/Conversation')
 const Message = require('../../../models/Message')
 const { saveCustomerStats } = require('./services/customerStats')
+const { messagePreview, newest, threadChanged } = require('../inboxLatest')
+
+const ADDRESS_FIELDS = ['name', 'street', 'street2', 'city', 'state', 'zip', 'country']
+
+/**
+ * The order's new ship-to, or null to keep it. eBay's ship-to is the truth: a different one
+ * (a corrected or changed address, or one first stored from the buyer's account) replaces the
+ * stored address whole. An incomplete one only fills empty fields.
+ */
+function shipToUpdate(prev = {}, incoming = {}) {
+  const clean = Object.fromEntries(ADDRESS_FIELDS.map((field) => [field, String(incoming[field] || '').trim()]))
+  if (clean.street && clean.city) {
+    const same = ADDRESS_FIELDS.every((field) => String(prev[field] || '').trim() === clean[field])
+    return same ? null : clean
+  }
+  const filled = { ...prev }
+  let changed = false
+  for (const field of ADDRESS_FIELDS) {
+    if (!prev[field] && clean[field]) { filled[field] = clean[field]; changed = true }
+  }
+  return changed ? filled : null
+}
 const { newSku, isMachineSku, skuPrefix } = require('../../../utils/sku')
 const { productKey, listingAliases, ignoreTokens } = require('../../../services/marketplace/listingKeys')
 const ADAPTER = require('..')
@@ -340,12 +362,8 @@ class Manager {
           }
           if (ord.shippingAddress) {
             const prevAddr = existing.shippingAddress?.toObject?.() || existing.shippingAddress || {}
-            if (!prevAddr.street || (!prevAddr.city && ord.shippingAddress.city) || (!prevAddr.state && ord.shippingAddress.state)) {
-              existing.shippingAddress = {
-                ...prevAddr,
-                ...Object.fromEntries(Object.entries(ord.shippingAddress).filter(([, v]) => v)),
-              }
-            }
+            const next = shipToUpdate(prevAddr, ord.shippingAddress)
+            if (next) existing.shippingAddress = next
           }
           if (ord.shipping) {
             const prev = existing.shipping?.toObject?.() || existing.shipping || {}
@@ -1032,9 +1050,9 @@ class Manager {
     }
   }
 
-  /** Imports conversations; `newInbound` lists buyer messages seen for the first time. */
+  /** Imports conversations; `newInbound` lists buyer messages seen for the first time, `newNotices` new eBay notices. */
   async syncInboxForShop(shop) {
-    const summary = { shopName: shop.name, marketplace: shop.marketplace, imported: 0, updatedThreads: 0, newInbound: [] }
+    const summary = { shopName: shop.name, marketplace: shop.marketplace, imported: 0, updatedThreads: 0, newInbound: [], newNotices: [] }
     const service = SERVICE
     if (typeof service.getInbox !== 'function') {
       return { ...summary, error: `${shop.name} inbox sync is not available.` }
@@ -1055,17 +1073,17 @@ class Manager {
     for (const thread of threads) {
       if (!thread.externalThreadId) continue
       const prev = await Conversation.findOne({ shopId: shop._id, externalThreadId: thread.externalThreadId })
-        .select('lastMessageAt unreadCount lastMessagePreview').lean()
-      const nextTime = thread.lastMessageAt ? new Date(thread.lastMessageAt).getTime() : 0
-      const prevTime = prev?.lastMessageAt ? new Date(prev.lastMessageAt).getTime() : 0
-      const changed = !prev
-        || nextTime > prevTime
-        || Number(thread.unreadCount || 0) !== Number(prev.unreadCount || 0)
-        || (thread.lastMessagePreview || '') !== (prev.lastMessagePreview || '')
-      if (changed) summary.updatedThreads += 1
+        .select('lastMessageAt unreadCount lastMessagePreview listMarker').lean()
+      const changed = threadChanged(prev, thread)
+      const member = thread.replyable !== false
+      // A thread synced before the marker existed is read once, to catch what eBay's list lagged on.
+      const backfill = Boolean(prev) && !prev.listMarker && member
 
       let messagesToSave = thread.messages || []
-      if (changed && thread.replyable !== false && typeof service.getThreadMessages === 'function' && threadFetches < 10) {
+      const wantsRead = (changed || backfill) && member && typeof service.getThreadMessages === 'function'
+      // Past the per-sync cap the thread keeps its old marker, so the next sync reads it.
+      const read = wantsRead && threadFetches < 10
+      if (read) {
         threadFetches += 1
         const fullMessages = await this.withShopToken(shop, (token) =>
           service.getThreadMessages(token, shop, thread.externalThreadId, { conversationType: thread.conversationType || 'FROM_MEMBERS' }),
@@ -1073,14 +1091,32 @@ class Manager {
         if (fullMessages?.length) messagesToSave = fullMessages
       }
 
+      // eBay's list can lag its threads: show the newest of its line, the thread and what we stored.
+      let latest = { at: thread.lastMessageAt || new Date(), preview: thread.lastMessagePreview || '' }
+      if (member) {
+        const stored = prev && !prev.listMarker
+          ? await Message.findOne({ conversationId: prev._id }).sort({ sentAt: -1 }).select('sentAt text attachments').lean()
+          : null
+        latest = newest(
+          latest,
+          prev && { at: prev.lastMessageAt, preview: prev.lastMessagePreview },
+          stored && { at: stored.sentAt, preview: messagePreview(stored) },
+          ...messagesToSave.map((message) => ({ at: message.sentAt, preview: messagePreview(message) })),
+        )
+      }
+      const moved = !prev || new Date(latest.at).getTime() !== new Date(prev.lastMessageAt || 0).getTime()
+        || latest.preview !== (prev.lastMessagePreview || '')
+      if (changed || moved) summary.updatedThreads += 1
+
       const convo = await Conversation.findOneAndUpdate(
         { shopId: shop._id, externalThreadId: thread.externalThreadId },
         {
           $set: {
             marketplace: shop.marketplace,
             status: thread.status || 'open',
-            lastMessageAt: thread.lastMessageAt || new Date(),
-            lastMessagePreview: thread.lastMessagePreview || '',
+            lastMessageAt: latest.at,
+            lastMessagePreview: latest.preview,
+            ...(thread.listMarker && (read || !wantsRead) ? { listMarker: String(thread.listMarker) } : {}),
             unreadCount: thread.unreadCount || 0,
             ...(thread.customerName ? { customerName: thread.customerName } : {}),
             ...(thread.replyable !== undefined ? { replyable: thread.replyable } : {}),
@@ -1088,8 +1124,11 @@ class Manager {
         },
         { upsert: true, returnDocument: 'after' },
       )
+      // Messages older than what this thread already showed are history found late, not news.
+      const newSince = prev?.lastMessageAt ? new Date(prev.lastMessageAt).getTime() : -Infinity
       for (const message of messagesToSave) {
         if (!message.externalMessageId) continue
+        const attachments = message.attachments || []
         const saved = await Message.updateOne(
           { shopId: shop._id, externalMessageId: message.externalMessageId },
           {
@@ -1103,11 +1142,15 @@ class Manager {
               sentAt: message.sentAt || new Date(),
               deliveryStatus: 'delivered',
             },
+            ...(attachments.length ? { $set: { attachments } } : {}),
           },
           { upsert: true },
         )
-        if (saved.upsertedCount && message.direction === 'inbound') {
-          summary.newInbound.push({ conversationId: convo._id, messageId: saved.upsertedId })
+        if (saved.upsertedCount && message.direction === 'inbound'
+          && new Date(message.sentAt || Date.now()).getTime() > newSince) {
+          // eBay's own notices (account, orders, payments) are not buyers waiting for a reply.
+          if (member) summary.newInbound.push({ conversationId: convo._id, messageId: saved.upsertedId })
+          else summary.newNotices.push({ conversationId: convo._id, title: latest.preview || thread.customerName || 'eBay notice' })
         }
       }
       summary.imported += 1
@@ -1148,3 +1191,4 @@ class Manager {
 }
 
 module.exports = new Manager()
+module.exports.shipToUpdate = shipToUpdate

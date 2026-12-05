@@ -2,6 +2,7 @@
 const { paging, sortOf, paged } = require('../../../../utils/query')
 const Order = require('../../../../models/Order')
 const Shop = require('../../../../models/Shop')
+const Product = require('../../../../models/Product')
 const marketplaceManager = require('../manager')
 const syncQueue = require('../../../../services/core/syncQueue')
 const cache = require('../../../../services/core/cache')
@@ -23,6 +24,29 @@ async function notifyOrderChanged(order) {
     marketplace: order.marketplace,
     ok: true,
   }).catch(() => {})
+}
+
+
+/**
+ * Orders as sent to the page, each item with `image`: its variant's photo (by SKU), else the
+ * product's first photo. One product lookup for the whole page.
+ */
+async function withItemImages(orders) {
+  const rows = orders.map((order) => (typeof order?.toJSON === 'function' ? order.toJSON() : order))
+  const ids = [...new Set(rows.flatMap((row) => (row.items || []).map((item) => item.productId && String(item.productId)).filter(Boolean)))]
+  if (!ids.length) return rows
+  const products = await Product.find({ _id: { $in: ids } }).select('images variants.sku variants.image').lean()
+  const byId = new Map(products.map((product) => [String(product._id), product]))
+  for (const row of rows) {
+    row.items = (row.items || []).map((item) => {
+      const product = item.productId && byId.get(String(item.productId))
+      if (!product) return item
+      const variant = item.sku && (product.variants || []).find((v) => v.sku === item.sku && v.image)
+      const image = variant?.image || product.images?.[0]
+      return image ? { ...item, image } : item
+    })
+  }
+  return rows
 }
 
 const SORTABLE = ['placedAt', 'totals.total', 'createdAt', 'status']
@@ -68,7 +92,7 @@ async function list(ctx) {
       const pg = paging(ctx)
       const total = filtered.length
       return {
-        data: filtered.slice(pg.skip, pg.skip + pg.limit),
+        data: await withItemImages(filtered.slice(pg.skip, pg.skip + pg.limit)),
         page: pg.page,
         limit: pg.limit,
         total,
@@ -77,7 +101,7 @@ async function list(ctx) {
     }
     const pg = paging(ctx)
     const out = await paged(Order, filter, pg, sortOf(ctx, SORTABLE, '-placedAt'))
-    return out
+    return { ...out, data: await withItemImages(out.data) }
 }
 
 /**
@@ -111,7 +135,7 @@ async function get(ctx) {
       .populate('customerId', 'name email phone identities address')
       .populate('shopId', 'name marketplace')
     if (!doc) throw new HttpError(404, { error: 'Not found' })
-    return doc
+    return (await withItemImages([doc]))[0]
 }
 
 /** POST /sync */
@@ -159,9 +183,12 @@ async function updateStatus(ctx) {
       }
     }
 
+    // Shipped without tracking: marked here only, with today as the ship date; the tracking
+    // (added later) is what tells eBay.
+    const shippedNow = ctx.body.status === 'shipped' && !existing.shipping?.shippedAt
     const doc = await Order.findOneAndUpdate(
       { _id: ctx.params.id, ...shopFilter(ctx, Order) },
-      { status: ctx.body.status },
+      { status: ctx.body.status, ...(shippedNow ? { 'shipping.shippedAt': new Date() } : {}) },
       { new: true, runValidators: true },
     )
     await notifyOrderChanged(doc)
@@ -303,4 +330,5 @@ async function refund(ctx) {
     return { success: true, order, marketplaceResult }
 }
 
-module.exports = { list, counts, get, sync, updateStatus, updateShipping, addReturn, updateReturn, cancel, refund }
+module.exports = {
+  withItemImages, list, counts, get, sync, updateStatus, updateShipping, addReturn, updateReturn, cancel, refund }

@@ -160,12 +160,20 @@ async function enable(shop) {
   } else {
     try {
       const url = notifyUrl()
-      let enabledEvents = events
+      let subscribed = { enabled: events, rejected: [] }
       const account = await manager.withShopToken(shop, async (token) => {
-        enabledEvents = (await trading.setNotificationPreferences(token, { url, events })) || events
+        subscribed = (await trading.setNotificationPreferences(token, { url, events })) || subscribed
         return trading.getUser(token).catch(() => ({ userId: '' }))
       })
-      liveUpdates = { enabled: true, url, events: enabledEvents, enabledAt: new Date(), checkedAt: new Date() }
+      for (const { event, error } of subscribed.rejected) console.warn(`[ebay live] ${shop.name}: eBay refused ${event}: ${error}`)
+      liveUpdates = {
+        enabled: true,
+        url,
+        events: subscribed.enabled,
+        ...(subscribed.rejected.length ? { rejected: subscribed.rejected } : {}),
+        enabledAt: new Date(),
+        checkedAt: new Date(),
+      }
       if (account.userId && !shop.accountId) {
         await Shop.updateOne({ _id: shop._id }, { accountId: account.userId, accountUsername: account.userId })
       }
@@ -174,7 +182,12 @@ async function enable(shop) {
     }
   }
   await Shop.updateOne({ _id: shop._id }, { liveUpdates })
-  return { liveUpdates: liveUpdates.enabled ? 'on' : 'off', reason: liveUpdates.error || undefined, events: liveUpdates.events }
+  return {
+    liveUpdates: liveUpdates.enabled ? 'on' : 'off',
+    reason: liveUpdates.error || undefined,
+    events: liveUpdates.events,
+    ...(liveUpdates.rejected ? { rejected: liveUpdates.rejected } : {}),
+  }
 }
 
 module.exports = { JOB_FOR_EVENT, eventNames, notifyUrl, setupProblem, expectedSignature, parse, verify, handle, enable }

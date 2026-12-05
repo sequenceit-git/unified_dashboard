@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useAuth } from '../../../../auth/AuthContext'
 import { api } from '../../../../lib/api'
-import { marketplaceLabel, getShop } from '../../..'
+import { marketplaceLabel } from '../../..'
 import Badge, { statusColor } from '../../../../components/ui/Badge'
 import Button from '../../../../components/ui/Button'
 import Drawer from '../../ui/Drawer'
@@ -26,7 +26,7 @@ const REFUND_REASONS = [
 
 const NEXT = {
   pending: ['paid', 'cancelled'],
-  paid: ['processing', 'cancelled'],
+  paid: ['processing', 'shipped', 'cancelled'],
   processing: ['shipped', 'cancelled'],
   shipped: ['delivered'],
   delivered: ['returned'],
@@ -66,8 +66,10 @@ export default function OrderDrawer({ order, onClose, onSaved, focus }) {
   ].filter(Boolean)
 
   const hasAddress = addressLines.length > 0
+  // The ship-to's own name: whoever receives the parcel, not always the buyer.
+  const recipientName = addr.name || buyerName
   const fullAddressText = [
-    buyerName,
+    recipientName,
     ...addressLines,
     buyerPhone ? `Phone: ${buyerPhone}` : '',
   ].filter(Boolean).join('\n')
@@ -96,10 +98,9 @@ export default function OrderDrawer({ order, onClose, onSaved, focus }) {
 
   const setStatus = (status) => {
     if (status === 'cancelled') return cancelOrder('BUYER_ASKED_CANCEL')
-    if (status === 'shipped' && getShop(order.marketplace)?.shipNeedsTracking) {
-      if (tracking.trim()) return saveTracking()
-      return setError(`Enter a carrier and tracking number above and click "Add tracking" to mark a ${marketplaceLabel(order.marketplace)} order shipped.`)
-    }
+    // With a tracking number typed in, it goes to eBay too; without one the order is marked shipped
+    // here only, and "Add tracking" later sends the tracking to eBay.
+    if (status === 'shipped' && tracking.trim()) return saveTracking()
     return mutate(() => api.patch(`/api/ebay/orders/${order._id}/status`, { status }, token))
   }
 
@@ -157,7 +158,10 @@ export default function OrderDrawer({ order, onClose, onSaved, focus }) {
         {order.shipping?.deliveredAt && <> · Delivered: <span className="text-emerald-600 dark:text-emerald-400 font-medium">{new Date(order.shipping.deliveredAt).toLocaleDateString()}</span></>}
         {!order.shipping?.deliveredAt && order.shipping?.shippedAt && <> · Shipped: <span className="text-gray-600 dark:text-gray-400">{new Date(order.shipping.shippedAt).toLocaleDateString()}</span></>}
       </p>
-      {toShip && <p className="text-xs text-gray-500 dark:text-slate-400">Add the carrier and tracking number: eBay marks the order shipped and the buyer gets the tracking.</p>}
+      {toShip && <p className="text-xs text-gray-500 dark:text-slate-400">Add the carrier and tracking number: eBay marks the order shipped and the buyer gets the tracking. No tracking yet? Use Shipped under Status and add it here later.</p>}
+      {order.status === 'shipped' && !order.shipping?.trackingNumber && (
+        <p className="text-xs font-medium text-amber-700 dark:text-amber-400">Marked shipped here without tracking. eBay still shows it as not shipped until you add the tracking number.</p>
+      )}
       <div className="grid grid-cols-1 sm:grid-cols-[140px_1fr_auto] gap-2 pt-1">
         <Select value={carrier} onChange={(e) => setCarrier(e.target.value)} options={CARRIERS} aria-label="Shipping Carrier" />
         <input
@@ -208,9 +212,16 @@ export default function OrderDrawer({ order, onClose, onSaved, focus }) {
           <h3 className="font-semibold text-gray-900 dark:text-slate-100">Items</h3>
           <ul className="mt-1 space-y-1">
             {order.items.map((it, i) => (
-              <li key={i} className="flex justify-between py-0.5 border-b border-gray-50 dark:border-slate-800/60">
-                <span>{it.title} × {it.quantity}</span>
-                <span className="font-medium">${(it.quantity * it.unitPrice).toFixed(2)}</span>
+              <li key={i} className="flex items-center justify-between gap-3 py-1.5 border-b border-gray-50 dark:border-slate-800/60">
+                <span className="flex min-w-0 items-center gap-3">
+                  {it.image ? (
+                    <img src={it.image} alt="" loading="lazy" className="h-12 w-12 shrink-0 rounded-md border border-gray-200 bg-white object-cover dark:border-slate-700" />
+                  ) : (
+                    <span className="h-12 w-12 shrink-0 rounded-md border border-dashed border-gray-200 bg-gray-50 dark:border-slate-700 dark:bg-slate-800" aria-hidden="true" />
+                  )}
+                  <span className="min-w-0">{it.title} × {it.quantity}</span>
+                </span>
+                <span className="shrink-0 font-medium">${(it.quantity * it.unitPrice).toFixed(2)}</span>
               </li>
             ))}
           </ul>
@@ -289,7 +300,7 @@ export default function OrderDrawer({ order, onClose, onSaved, focus }) {
               </span>
               {hasAddress ? (
                 <div className="text-xs text-gray-700 dark:text-slate-300 leading-relaxed font-sans">
-                  <p className="font-medium text-gray-900 dark:text-slate-100">{buyerName}</p>
+                  <p className="font-medium text-gray-900 dark:text-slate-100">{recipientName}</p>
                   {addressLines.map((line, idx) => (
                     <p key={idx}>{line}</p>
                   ))}

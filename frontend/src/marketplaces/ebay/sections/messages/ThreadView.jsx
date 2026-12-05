@@ -113,7 +113,16 @@ export default function ThreadView({ convoId, refreshKey = 0, onChanged, onBack 
       <ul className="min-h-0 flex-1 space-y-2 overflow-y-auto px-4 py-4">
         {thread.messages.map((m) => (
           <li key={m._id} className={`max-w-[85%] whitespace-pre-wrap rounded-lg px-3 py-2 text-sm ${m.direction === 'inbound' ? 'bg-gray-100 dark:bg-slate-800' : m.senderType === 'ai' ? 'ml-auto bg-purple-600 text-white' : 'ml-auto bg-indigo-600 text-white'}`}>
-            <p>{m.text}</p>
+            {m.text && <p>{m.text}</p>}
+            {m.attachments?.length > 0 && (
+              <span className="mt-1 flex flex-wrap gap-1.5">
+                {m.attachments.map((url, i) => (
+                  <a key={url} href={url} target="_blank" rel="noreferrer" title="Open the photo">
+                    <img src={url} alt={`Photo ${i + 1}`} loading="lazy" className="h-24 w-24 rounded-md border border-black/10 bg-white object-cover" />
+                  </a>
+                ))}
+              </span>
+            )}
             <p className={`mt-1 text-[11px] ${m.direction === 'inbound' ? 'text-gray-500 dark:text-slate-400' : 'text-indigo-200'}`}>
               {thread.replyable === false ? thread.customerName || 'Marketplace' : SENDER_LABEL[m.senderType] || m.senderType} · {m.sentAt && new Date(m.sentAt).toLocaleString()}
             </p>

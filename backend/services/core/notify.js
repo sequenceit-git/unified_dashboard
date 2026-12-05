@@ -197,6 +197,20 @@ async function fromSync(kind, shop, result = {}) {
       href: shopPath('/inbox', shop.marketplace),
     })
   }
+
+  // The marketplace's own notices (eBay: account, orders, payments, returns): what they say.
+  const notices = (result.newNotices || result.inbox?.newNotices || []).filter(Boolean)
+  if ((kind === 'inbox' || kind === 'full') && notices.length) {
+    const label = shopLabel(shop.marketplace)
+    await raise({
+      type: 'marketplace_notice',
+      shopId: shop._id,
+      key: `marketplace_notice:${shop._id}:${new Date().toISOString().slice(0, 10)}`,
+      title: notices.length === 1 ? `${label}: ${String(notices[0]).slice(0, 90)}` : `${notices.length} new ${label} notices`,
+      message: notices.length === 1 ? `New notice from ${label}.` : notices.slice(0, 3).map((title) => String(title).slice(0, 60)).join(' · '),
+      href: `${shopPath('/inbox', shop.marketplace)}?type=notices`,
+    })
+  }
 }
 
 async function tokenFailed(shop, reason) {
