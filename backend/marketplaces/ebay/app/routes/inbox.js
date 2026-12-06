@@ -1,5 +1,5 @@
 const express = require('express')
-const { conversationQuery, threadOrder } = require('../services/inboxQuery')
+const { conversationQuery, conversationCounts, threadOrder } = require('../services/inboxQuery')
 const { requireAuth, loadAccess, requireMainRoute, shopFilter, limitToSection } = require('../../../../middleware/auth')
 const { paging, paged } = require('../../../../utils/query')
 const Conversation = require('../../../../models/Conversation')
@@ -38,6 +38,22 @@ function inboxRoutes(shopKey) {
     }
   })
 
+  // GET /api/<shop>/inbox/conversations/counts?shopId=&status= — each filter pill's number
+  router.get('/conversations/counts', async (req, res) => {
+    try {
+      const base = { ...shopFilter(req, Conversation) }
+      if (req.query.shopId) {
+        if (req.user.role === 'sub_admin' && !req.allowedShopIds.some((id) => String(id) === req.query.shopId)) {
+          return res.status(403).json({ error: 'You do not have access to this shop' })
+        }
+        base.shopId = req.query.shopId
+      }
+      res.json(await conversationCounts((filter) => Conversation.countDocuments({ ...base, ...filter }), req.query.status))
+    } catch (err) {
+      res.status(500).json({ error: err.message })
+    }
+  })
+
   // GET /api/<shop>/inbox/conversations/:id — thread + messages
   router.get('/conversations/:id', async (req, res) => {
     try {
@@ -46,7 +62,12 @@ function inboxRoutes(shopKey) {
         // The order the conversation is about: its items make the item card on top of the thread.
         .populate('orderId', 'externalOrderId status items totals placedAt')
       if (!convo) return res.status(404).json({ error: 'Not found' })
-      const needsBody = convo.replyable === false && !(await Message.exists({ conversationId: convo._id }))
+      // A notice needs its email until one from eBay is stored (older syncs kept only the title,
+      // under the id `<conversation>-<time>`).
+      const needsBody = convo.replyable === false && !(await Message.exists({
+        conversationId: convo._id,
+        externalMessageId: { $not: new RegExp(`^${String(convo.externalThreadId).replace(/[^\w]/g, '')}-\\d+$`) },
+      }))
       // Opening a thread fetches its latest messages, at most once a minute per thread.
       const shop = await Shop.findById(convo.shopId)
       let fetchedHistory = false

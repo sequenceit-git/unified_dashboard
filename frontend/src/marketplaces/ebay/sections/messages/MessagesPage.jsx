@@ -28,6 +28,7 @@ export default function MessagesPage() {
   const page = pageState.type === type ? pageState.page : 1
   const setPage = (nextPage) => setPageState({ type, page: nextPage })
   const [convos, setConvos] = useState([])
+  const [counts, setCounts] = useState({})
   const [meta, setMeta] = useState({ page: 1, pages: 1, total: 0 })
   const [loading, setLoading] = useState(true)
   const [syncing, setSyncing] = useState(false)
@@ -76,6 +77,19 @@ export default function MessagesPage() {
     }
   }
 
+  // Every pill's number, summed over this tab's shops.
+  const fetchCounts = async () => {
+    try {
+      const parts = await Promise.all((shopIds.length ? shopIds : [undefined]).map((id) =>
+        api.get(`/api/ebay/messages/conversations/counts${queryString({ status, shopId: id })}`, token)))
+      const sum = {}
+      for (const part of parts) for (const [key, n] of Object.entries(part || {})) sum[key] = (sum[key] || 0) + Number(n || 0)
+      setCounts(sum)
+    } catch {
+      setCounts({})
+    }
+  }
+
   const fetchConvos = async ({ quiet = false } = {}) => {
     if (!marketplace || shopsRes.loading) return
     if (noShopForTab) {
@@ -87,6 +101,7 @@ export default function MessagesPage() {
     }
     if (!quiet) setLoading(true)
     setError('')
+    fetchCounts()
     try {
       const base = { status, type, page, limit: 20 }
       let res
@@ -165,7 +180,7 @@ export default function MessagesPage() {
       />
       <div className="mt-2">
         <StatusPills
-          pills={INBOX_PILLS.map((p) => ({ ...p, count: p.key === type ? meta.total : null }))}
+          pills={INBOX_PILLS.map((p) => ({ ...p, count: p.key === type ? meta.total : counts[p.key] ?? null }))}
           active={type}
           onChange={(k) => {
             setPageState({ type: k, page: 1 })
@@ -184,7 +199,12 @@ export default function MessagesPage() {
           <div className="min-h-0 flex-1 overflow-y-auto">
             {loading || shopsRes.loading ? <Spinner /> : error ? <ErrorState message={error} onRetry={fetchConvos} /> :
               convos.length === 0 ? <EmptyState message={noShopForTab ? `Connect ${section.label} in Settings` : 'No conversations'} /> : (
-                <ConversationList convos={convos} activeId={activeId} onSelect={(id) => { setActiveId(id); setMobileThread(true); setConvos((list) => list.map((c) => (c._id === id ? { ...c, unreadCount: 0 } : c))) }} />
+                <ConversationList convos={convos} activeId={activeId} onSelect={(id) => {
+                  const picked = convos.find((c) => c._id === id)
+                  // Opening reads it: the Unread pill loses it at once (the next load confirms).
+                  if (picked?.unreadCount > 0 && picked.replyable !== false) setCounts((c) => ({ ...c, unread: Math.max(0, (c.unread || 0) - 1) }))
+                  setActiveId(id); setMobileThread(true); setConvos((list) => list.map((c) => (c._id === id ? { ...c, unreadCount: 0 } : c)))
+                }} />
               )}
           </div>
           <div className="border-t border-gray-100 px-3 dark:border-slate-800">

@@ -102,17 +102,27 @@ test('a thread stored before the marker is read once, and late history is not ne
   } finally { restore() }
 })
 
-test("a new eBay notice is a notice, not a buyer waiting for a reply", async () => {
+test("a new eBay notice is a notice, not a buyer waiting for a reply; old ones aren't news", async () => {
+  const recent = new Date(Date.now() - 60 * 60 * 1000)
+  let at = recent
   const noticeRow = () => ({
     externalThreadId: 'N1', replyable: false, status: 'open', customerName: 'eBay', unreadCount: 1, conversationType: 'FROM_EBAY',
-    lastMessageAt: NEW, lastMessagePreview: 'Your funds are on hold', listMarker: String(NEW),
-    messages: [{ externalMessageId: 'N1-1', text: 'Your funds are on hold due to a request', direction: 'inbound', senderType: 'customer', sentAt: NEW }],
+    lastMessageAt: at, lastMessagePreview: 'Your funds are on hold', listMarker: String(at), messages: [],
   })
   const { manager, seen, restore } = load({ listRow: noticeRow, threadMessages: [] })
   try {
-    const out = await manager.syncInboxForShop({ _id: 's1', name: 'Store', marketplace: 'ebay', accountUsername: 'seller' })
+    const shop = { _id: 's1', name: 'Store', marketplace: 'ebay', accountUsername: 'seller' }
+    const out = await manager.syncInboxForShop(shop)
     assert.equal(out.newInbound.length, 0)
     assert.deepEqual(out.newNotices.map((n) => n.title), ['Your funds are on hold'])
     assert.equal(seen.threadFetches, 0, 'notices are not read as member threads')
+    assert.equal((await manager.syncInboxForShop(shop)).newNotices.length, 0, 'the same notice is not news twice')
   } finally { restore() }
+
+  at = new Date('2026-01-01T00:00:00Z')
+  const old = load({ listRow: noticeRow, threadMessages: [] })
+  try {
+    const out = await old.manager.syncInboxForShop({ _id: 's1', name: 'Store', marketplace: 'ebay', accountUsername: 'seller' })
+    assert.equal(out.newNotices.length, 0, 'a first sync does not announce old notices')
+  } finally { old.restore() }
 })

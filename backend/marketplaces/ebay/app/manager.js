@@ -15,6 +15,8 @@ const Message = require('../../../models/Message')
 const { saveCustomerStats } = require('./services/customerStats')
 const { messagePreview, newest, threadChanged } = require('../inboxLatest')
 
+const NOTICE_NEWS_MS = 3 * 24 * 60 * 60 * 1000
+
 const ADDRESS_FIELDS = ['name', 'street', 'street2', 'city', 'state', 'zip', 'country']
 
 /**
@@ -1148,10 +1150,14 @@ class Manager {
         )
         if (saved.upsertedCount && message.direction === 'inbound'
           && new Date(message.sentAt || Date.now()).getTime() > newSince) {
-          // eBay's own notices (account, orders, payments) are not buyers waiting for a reply.
           if (member) summary.newInbound.push({ conversationId: convo._id, messageId: saved.upsertedId })
-          else summary.newNotices.push({ conversationId: convo._id, title: latest.preview || thread.customerName || 'eBay notice' })
         }
+      }
+      // eBay's own notices (account, orders, payments) are not buyers waiting for a reply. One is
+      // new when its time moved on; only recent ones, so a first sync doesn't announce years of them.
+      const noticeAt = new Date(thread.lastMessageAt || 0).getTime()
+      if (!member && noticeAt > newSince && Date.now() - noticeAt < NOTICE_NEWS_MS) {
+        summary.newNotices.push({ conversationId: convo._id, title: latest.preview || thread.customerName || 'eBay notice' })
       }
       summary.imported += 1
     }

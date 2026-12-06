@@ -51,6 +51,7 @@
       "GET /buyers/:id",
       "PATCH /buyers/:id",
       "GET /messages/conversations",
+      "GET /messages/conversations/counts",
       "GET /messages/conversations/:id",
       "POST /messages/conversations/:id/messages",
       "POST /messages/sync",

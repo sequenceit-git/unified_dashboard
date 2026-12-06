@@ -12,6 +12,15 @@ function conversationQuery(query = {}) {
   return { filter, sort: { unreadCount: -1, lastMessageAt: -1 } }
 }
 
+/** How many conversations each pill holds, for one `status` (open / closed / all). */
+async function conversationCounts(count, status) {
+  const out = {}
+  for (const key of ['buyers', 'unread', 'all', 'notices']) {
+    out[key] = await count(conversationQuery({ type: key, status }).filter)
+  }
+  return out
+}
+
 /**
  * The order a thread is about, for the item card: the conversation's own order when it has one,
  * else the buyer's latest order in that shop (sync doesn't link conversations to orders).
@@ -24,4 +33,4 @@ async function threadOrder(convo) {
   return Order.findOne({ shopId: convo.shopId, customerId }).sort({ placedAt: -1 }).select('externalOrderId status items totals placedAt').lean()
 }
 
-module.exports = { conversationQuery, threadOrder }
+module.exports = { conversationQuery, conversationCounts, threadOrder }

@@ -66,6 +66,13 @@ async function writeReply(shop, history) {
 async function storeHistory(shop, convo, history) {
   for (const message of history) {
     if (!message.externalMessageId) continue
+    // A notice's text and buttons are rewritten on every read (the cleaning can improve);
+    // a buyer message is stored once, with its photos added when they turn up.
+    const notice = convo.replyable === false
+    const set = {
+      ...(notice ? { text: message.text, links: message.links || [] } : {}),
+      ...(message.attachments?.length ? { attachments: message.attachments } : {}),
+    }
     await Message.updateOne(
       { shopId: shop._id, externalMessageId: message.externalMessageId },
       {
@@ -74,16 +81,20 @@ async function storeHistory(shop, convo, history) {
           shopId: shop._id,
           direction: message.direction,
           senderType: message.senderType,
-          text: message.text,
+          ...(notice ? {} : { text: message.text }),
           externalMessageId: message.externalMessageId,
           sentAt: message.sentAt,
           deliveryStatus: 'delivered',
           aiHandled: true,
         },
-        ...(message.attachments?.length ? { $set: { attachments: message.attachments } } : {}),
+        ...(Object.keys(set).length ? { $set: set } : {}),
       },
       { upsert: true },
     )
+  }
+  if (convo.replyable === false && history.some((message) => message.externalMessageId)) {
+    // Earlier syncs stored a notice's title as its message (id `<conversation>-<time>`): the email replaces it.
+    await Message.deleteMany({ conversationId: convo._id, externalMessageId: { $regex: `^${convo.externalThreadId}-\\d+$` } })
   }
   await showLatest(convo, history)
 }

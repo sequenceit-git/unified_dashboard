@@ -1,6 +1,7 @@
 /** inbox: methods mixed into the service (they use `this.call` and other service methods). */
 const { htmlToText } = require('./format')
 const { mediaUrls, messagePreview } = require('./inboxLatest')
+const { noticeText, noticeActions, noticeOrderId } = require('./noticeContent')
 
 module.exports = {
   /**
@@ -53,7 +54,8 @@ module.exports = {
         // What eBay's list calls the latest message: it changes when eBay sees something new.
         listMarker: String(latest.messageId || sentAt),
         unreadCount: Number(row.unreadCount || 0),
-        messages: text || attachments.length ? [{
+        // A notice's list row has only its title: its email is read when the notice is opened.
+        messages: !fromEbay && (text || attachments.length) ? [{
           externalMessageId: String(latest.messageId || fallbackMsgId),
           text: String(text),
           attachments,
@@ -75,10 +77,17 @@ module.exports = {
     return (data.messages || [])
       .map((message) => {
         const fromSeller = !fromEbay && Boolean(accountUsername) && message.senderUsername === accountUsername
-        const body = /<\w+[^>]*>/.test(message.messageBody || '') ? htmlToText(message.messageBody) : String(message.messageBody || '')
+        const html = /<\w+[^>]*>/.test(message.messageBody || '')
+        const body = fromEbay && html ? noticeText(message.messageBody) : html ? htmlToText(message.messageBody) : String(message.messageBody || '')
+        const orderId = fromEbay ? noticeOrderId(body) : ''
+        const links = fromEbay && html ? [
+          ...(orderId ? [{ label: `Open order ${orderId}`, url: `/ebay/orders?q=${encodeURIComponent(orderId)}` }] : []),
+          ...noticeActions(message.messageBody),
+        ] : []
         return {
           externalMessageId: String(message.messageId),
           text: fromEbay && message.subject && !body.startsWith(message.subject) ? `${message.subject}\n\n${body}` : body,
+          links,
           attachments: mediaUrls(message),
           direction: fromSeller ? 'outbound' : 'inbound',
           senderType: fromSeller ? 'agent' : 'customer',

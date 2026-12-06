@@ -9,6 +9,8 @@ const messageSchema = new mongoose.Schema(
     senderUserId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     text: { type: String },
     attachments: [{ type: String }],
+    // A marketplace notice's buttons: { label, url }; a url starting with / opens in the dashboard.
+    links: [{ _id: false, label: { type: String }, url: { type: String } }],
     externalMessageId: { type: String },
     deliveryStatus: { type: String, enum: ['sent', 'delivered', 'failed'], default: 'sent' },
     sentAt: { type: Date, default: Date.now },
